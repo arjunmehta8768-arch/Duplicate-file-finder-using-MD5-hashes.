@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Duplicate File Finder (MD5)</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, sans-serif; }
+    body { max-width: 760px; margin: 2.5rem auto; padding: 0 1rem; color: #0f172a; background: #f8fafc; }
+    h1 { margin-bottom: 0.25rem; font-size: 1.6rem; }
+    p { color: #475569; margin-top: 0; }
+    .box { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 1.1rem; margin-bottom: 1.25rem; display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+    #status { font-size: 0.9rem; color: #334155; }
+    .group { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
+    .hash { font-family: monospace; font-size: 0.85rem; background: #f1f5f9; padding: 0.25rem 0.5rem; border-radius: 4px; color: #1e293b; word-break: break-all; }
+    ul { margin: 0.6rem 0 0; padding-left: 1.25rem; }
+    li { margin: 0.3rem 0; font-size: 0.92rem; }
+    .size { color: #64748b; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>Duplicate File Finder (MD5)</h1>
+  <p>Select multiple files or a folder to group exact duplicates by MD5 hash.</p>
+  <div class="box">
+    <input id="filePicker" type="file" multiple />
+    <input id="dirPicker" type="file" webkitdirectory directory multiple />
+    <span id="status">Waiting for files...</span>
+  </div>
+  <div id="results"></div>
+  <script>
+    function md5(buffer) {
+      const bytes = new Uint8Array(buffer);
+      const origLen = bytes.length;
+      const withPadLen = (((origLen + 8) >>> 6) + 1) << 6;
+      const padded = new Uint8Array(withPadLen);
+      padded.set(bytes);
+      padded[origLen] = 0x80;
+      const view = new DataView(padded.buffer);
+      const bitLenLo = (origLen * 8) >>> 0;
+      const bitLenHi = Math.floor((origLen * 8) / 0x100000000);
+      view.setUint32(withPadLen - 8, bitLenLo, true);
+      view.setUint32(withPadLen - 4, bitLenHi, true);
+      const K = new Uint32Array(64);
+      for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0;
+      const S = [
+        7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+        5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+        4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+        6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21
+      ];
+      const rotl = (x, n) => ((x << n) | (x >>> (32 - n))) >>> 0;
+      let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+      const M = new Uint32Array(16);
+      for (let offset = 0; offset < withPadLen; offset += 64) {
+        for (let j = 0; j < 16; j++) M[j] = view.getUint32(offset + j * 4, true);
+        let A = a0, B = b0, C = c0, D = d0;
+        for (let i = 0; i < 64; i++) {
+          let F, g;
+          if (i < 16) { F = (B & C) | (~B & D); g = i; }
+          else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+          else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+          else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+          F = (F + A + K[i] + M[g]) >>> 0;
+          A = D; D = C; C = B;
+          B = (B + rotl(F, S[i])) >>> 0;
+        }
+        a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+      }
+      const out = new DataView(new ArrayBuffer(16));
+      out.setUint32(0, a0, true); out.setUint32(4, b0, true); out.setUint32(8, c0, true); out.setUint32(12, d0, true);
+      let hex = "";
+      for (let i = 0; i < 16; i++) hex += out.getUint8(i).toString(16).padStart(2, "0");
+      return hex;
+    }
+    function formatBytes(bytes) {
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    }
+    const results = document.getElementById("results");
+    const status = document.getElementById("status");
+    async function scanFiles(fileList) {
+      const files = Array.from(fileList || []);
+      results.innerHTML = "";
+      if (!files.length) { status.textContent = "No files selected."; return; }
+      const groups = new Map();
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        status.textContent = `Hashing ${i + 1} of ${files.length}: ${f.name}...`;
+        const hash = md5(await f.arrayBuffer());
+        if (!groups.has(hash)) groups.set(hash, []);
+        groups.get(hash).push(f);
+      }
+      const dupes = [...groups.entries()].filter(([, list]) => list.length > 1);
+      status.textContent = `Scanned ${files.length} files — found ${dupes.length} duplicate group(s).`;
+      if (!dupes.length) {
+        results.innerHTML = "<p>No duplicate files found.</p>";
+        return;
+      }
+      for (const [hash, list] of dupes) {
+        const card = document.createElement("div");
+        card.className = "group";
+        const itemsHtml = list.map((f) => `<li>${f.webkitRelativePath || f.name} <span class="size">(${formatBytes(f.size)})</span></li>`).join("");
+        card.innerHTML = `<div class="hash">MD5: ${hash}</div><ul>${itemsHtml}</ul>`;
+        results.appendChild(card);
+      }
+    }
+    document.getElementById("filePicker").addEventListener("change", (e) => scanFiles(e.target.files));
+    document.getElementById("dirPicker").addEventListener("change", (e) => scanFiles(e.target.files));
+  </script>
+</body>
+</html>
